@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="assets/govmint/logo.svg" alt="GOV.MINT Government Standard Logo" width="320">
-</p>
-
 # Government Standard
 
 **Don't ask an organisation to trust your AI. Show them how you've constrained it.**

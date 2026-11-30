@@ -196,7 +196,7 @@ def evaluate_conformance(root: Path) -> dict:
         ("Linux Execution Profile (MicroVM & Rootless)", (root / "docs/platforms/linux.md").exists()),
         ("macOS Execution Profile", (root / "docs/platforms/macos.md").exists()),
         ("Windows Execution Profile", (root / "docs/platforms/windows.md").exists()),
-        ("Assets & Govmint Brand Kit", (root / "assets/govmint/logo.svg").exists()),
+        ("Assets & Brand Kit", (root / "assets/govmint").exists()),
     ]
     
     results = []
