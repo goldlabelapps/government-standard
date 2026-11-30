@@ -4,9 +4,10 @@ Government Standard is an independent, practical standard and bare-metal develop
 
 The standard is a draft for public review. It is not government-endorsed, an accreditation scheme, or a substitute for law, contracts, an organisation's security policies, or formal assurance.
 
-> Don't ask an organisation to trust your AI. Show them how you've constrained it.
 
-## Developer Harness
+## For Developers
+
+> Don't ask an organisation to trust your AI. Show them how you've constrained it
 
 This repository provides an executable verification harness and accessible baseline template:
 

@@ -18,4 +18,5 @@ Thumbs.db
 tmp/
 *.tmp
 *.log
+reports/
 .agents/scratch/
