@@ -1,0 +1,1660 @@
+#!/usr/bin/env python3
+"""
+================================================================================
+  GOVERNMENT STANDARD // AUTOMATED REPORT ENGINE (REPORT CLI)
+================================================================================
+  Evaluates any target URL (local container or production domain) against the
+  Government Standard across Three Core Vectors:
+    1. Accessibility & Semantics (WCAG 2.2 AA / HTML5)
+    2. Defensive Security & Transport (Zero Trust / CSP)
+    3. Resilience & Progressive Enhancement (Reliability & Performance)
+
+  Outputs a Lighthouse-style interactive HTML report and auto-opens in browser.
+================================================================================
+"""
+
+import argparse
+import datetime
+import html
+from html.parser import HTMLParser
+import json
+import os
+from pathlib import Path
+import re
+import ssl
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+import webbrowser
+
+
+class DOMAnalyzer(HTMLParser):
+    """Robust HTML analyzer extracting semantic landmarks, forms, headings, and assets."""
+    def __init__(self):
+        super().__init__()
+        self.tags = []
+        self.html_attrs = {}
+        self.meta_tags = []
+        self.headings = []
+        self.links = []
+        self.images = []
+        self.inputs = []
+        self.forms = []
+        self.buttons = []
+        self.landmarks = {
+            "header": False,
+            "banner": False,
+            "main": False,
+            "main_role": False,
+            "footer": False,
+            "contentinfo": False,
+            "nav": False,
+        }
+        self.has_skip_link = False
+        self.skip_link_target = None
+        self.all_ids = set()
+        self.aria_live_found = False
+        self.interactive_divs = []
+        self.inline_event_handlers = []
+        self.inline_scripts = []
+        self.script_sources = []
+        self.stylesheets = []
+        self.dangerous_sinks = []
+        self.text_chunks = []
+        self.in_script = False
+        self.current_script = []
+        self.tag_count = 0
+
+    def handle_starttag(self, tag, attrs):
+        self.tag_count += 1
+        attr_dict = dict(attrs)
+        tag_lower = tag.lower()
+        self.tags.append((tag_lower, attr_dict))
+
+        # Capture IDs for anchor verification
+        if "id" in attr_dict:
+            self.all_ids.add(attr_dict["id"].strip())
+
+        # Root HTML attributes
+        if tag_lower == "html":
+            self.html_attrs = attr_dict
+
+        # Meta tags
+        elif tag_lower == "meta":
+            self.meta_tags.append(attr_dict)
+
+        # Landmarks
+        if tag_lower == "header":
+            self.landmarks["header"] = True
+        if attr_dict.get("role") == "banner":
+            self.landmarks["banner"] = True
+        if tag_lower == "main":
+            self.landmarks["main"] = True
+        if attr_dict.get("role") == "main":
+            self.landmarks["main_role"] = True
+        if tag_lower == "footer":
+            self.landmarks["footer"] = True
+        if attr_dict.get("role") == "contentinfo":
+            self.landmarks["contentinfo"] = True
+        if tag_lower == "nav" or attr_dict.get("role") == "navigation":
+            self.landmarks["nav"] = True
+
+        # ARIA Live Regions
+        if "aria-live" in attr_dict or attr_dict.get("role") in ("status", "alert", "polite"):
+            self.aria_live_found = True
+
+        # Headings
+        if tag_lower in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            self.headings.append((tag_lower, attr_dict))
+
+        # Links & Skip Links
+        if tag_lower == "a":
+            self.links.append(attr_dict)
+            href = attr_dict.get("href", "").strip()
+            # If early in document or explicit skip link class/text
+            if href.startswith("#") and len(href) > 1 and not self.has_skip_link:
+                if self.tag_count <= 25 or "skip" in attr_dict.get("class", "").lower() or "skip" in href.lower():
+                    self.has_skip_link = True
+                    self.skip_link_target = href[1:]
+
+        # Images
+        elif tag_lower == "img":
+            self.images.append(attr_dict)
+
+        # Forms & Inputs
+        elif tag_lower == "form":
+            self.forms.append(attr_dict)
+        elif tag_lower in ("input", "select", "textarea"):
+            self.inputs.append((tag_lower, attr_dict))
+        elif tag_lower == "button":
+            self.buttons.append(attr_dict)
+
+        # Stylesheets & Scripts
+        elif tag_lower == "link" and attr_dict.get("rel") == "stylesheet":
+            self.stylesheets.append(attr_dict.get("href", ""))
+        elif tag_lower == "script":
+            self.in_script = True
+            self.current_script = []
+            if "src" in attr_dict:
+                self.script_sources.append(attr_dict["src"])
+
+        # Pseudo-buttons without proper roles/listeners
+        if tag_lower in ("div", "span") and ("onclick" in attr_dict or attr_dict.get("role") == "button"):
+            self.interactive_divs.append((tag_lower, attr_dict))
+
+        # Check inline event handlers (onclick, onload, onerror, etc.)
+        for key, val in attr_dict.items():
+            if key.lower().startswith("on"):
+                self.inline_event_handlers.append((tag_lower, key, val[:50]))
+            if key.lower() == "href" and val.lower().startswith("javascript:"):
+                self.inline_event_handlers.append((tag_lower, key, val[:50]))
+
+    def handle_endtag(self, tag):
+        if tag.lower() == "script":
+            self.in_script = False
+            code = "".join(self.current_script)
+            if code.strip():
+                self.inline_scripts.append(code)
+                for sink in ("eval(", "document.write(", "innerHTML ="):
+                    if sink in code:
+                        self.dangerous_sinks.append(sink)
+
+    def handle_data(self, data):
+        if self.in_script:
+            self.current_script.append(data)
+        else:
+            text = data.strip()
+            if text:
+                self.text_chunks.append(text)
+
+
+def analyze_target(url: str, timeout: int = 15) -> dict:
+    """Fetches and analyzes target URL across Three Government Standard Vectors."""
+    # Ensure scheme
+    if not url.startswith(("http://", "https://")):
+        url = "http://" + url
+
+    parsed_url = urllib.parse.urlparse(url)
+    is_localhost = parsed_url.hostname in ("localhost", "127.0.0.1", "0.0.0.0", "::1")
+
+    # SSL context (accept self-signed on localhost dev servers)
+    ctx = ssl.create_default_context()
+    if is_localhost:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 GovernmentStandardAudit/1.0",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-GB,en;q=0.9",
+    }
+
+    req = urllib.request.Request(url, headers=headers)
+    t0 = time.time()
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=timeout) as resp:
+            latency_ms = round((time.time() - t0) * 1000, 1)
+            status_code = resp.status
+            final_url = resp.geturl()
+            resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+            raw_body = resp.read()
+            body_length = len(raw_body)
+            body_text = raw_body.decode("utf-8", errors="replace")
+    except Exception as e:
+        return {
+            "error": True,
+            "message": f"Connection failed for {url}: {e}",
+            "url": url,
+            "timestamp": datetime.datetime.now().isoformat(),
+        }
+
+    # DOM Parsing
+    analyzer = DOMAnalyzer()
+    analyzer.feed(body_text)
+
+    # --------------------------------------------------------------------------
+    # VECTOR 1: ACCESSIBILITY & SEMANTICS (WCAG 2.2 AA / HTML5)
+    # --------------------------------------------------------------------------
+    v1_checks = []
+
+    # 1. Skip Link (WCAG 2.4.1)
+    if analyzer.has_skip_link:
+        target_exists = analyzer.skip_link_target in analyzer.all_ids
+        if target_exists:
+            v1_checks.append({
+                "code": "GS-WCAG-SKIP",
+                "name": "Skip to Main Content Link",
+                "status": "PASS",
+                "score": 100,
+                "summary": f"Skip link exists and targets valid landmark '#{analyzer.skip_link_target}'.",
+                "evidence": f"href='#{analyzer.skip_link_target}' -> id='{analyzer.skip_link_target}' resolved",
+                "remediation": "No remediation required. The skip link satisfies WCAG 2.4.1.",
+            })
+        else:
+            v1_checks.append({
+                "code": "GS-WCAG-SKIP",
+                "name": "Skip to Main Content Link",
+                "status": "WARN",
+                "score": 50,
+                "summary": f"Skip link present ('#{analyzer.skip_link_target}'), but target ID not found in DOM.",
+                "evidence": f"Target ID '{analyzer.skip_link_target}' missing from container elements",
+                "remediation": f"Add id='{analyzer.skip_link_target}' to your primary <main> element.",
+            })
+    else:
+        v1_checks.append({
+            "code": "GS-WCAG-SKIP",
+            "name": "Skip to Main Content Link",
+            "status": "FAIL",
+            "score": 0,
+            "summary": "No skip-to-content link found in initial focus sequence.",
+            "evidence": "First 25 DOM elements lack internal anchor targeting main content",
+            "remediation": "Add <a href='#main-content' class='gov-skip-link'>Skip to main content</a> as the immediate first child of <body>.",
+        })
+
+    # 2. Semantic Landmark Hierarchy (WCAG 1.3.1)
+    has_header = analyzer.landmarks["header"] or analyzer.landmarks["banner"]
+    has_main = analyzer.landmarks["main"] or analyzer.landmarks["main_role"]
+    has_footer = analyzer.landmarks["footer"] or analyzer.landmarks["contentinfo"]
+    landmark_count = sum([has_header, has_main, has_footer])
+    if landmark_count == 3:
+        v1_checks.append({
+            "code": "GS-WCAG-LANDMARKS",
+            "name": "Semantic Landmark Hierarchy",
+            "status": "PASS",
+            "score": 100,
+            "summary": "Complete landmark architecture: header/banner, main, and footer/contentinfo identified.",
+            "evidence": f"header={has_header}, main={has_main}, footer={has_footer}",
+            "remediation": "No remediation required. Landmark hierarchy conforms to WCAG 1.3.1.",
+        })
+    elif landmark_count >= 1:
+        missing = []
+        if not has_header: missing.append("header/banner")
+        if not has_main: missing.append("main")
+        if not has_footer: missing.append("footer/contentinfo")
+        v1_checks.append({
+            "code": "GS-WCAG-LANDMARKS",
+            "name": "Semantic Landmark Hierarchy",
+            "status": "WARN",
+            "score": round((landmark_count / 3) * 100),
+            "summary": f"Incomplete landmarks. Missing: {', '.join(missing)}.",
+            "evidence": f"header={has_header}, main={has_main}, footer={has_footer}",
+            "remediation": "Ensure the layout declares semantic <header role='banner'>, <main id='main-content' role='main'>, and <footer role='contentinfo'> elements.",
+        })
+    else:
+        v1_checks.append({
+            "code": "GS-WCAG-LANDMARKS",
+            "name": "Semantic Landmark Hierarchy",
+            "status": "FAIL",
+            "score": 0,
+            "summary": "Zero semantic landmarks found. Page relies on generic <div> wrappers.",
+            "evidence": "No <header>, <main>, or <footer> tags detected",
+            "remediation": "Wrap page regions in native HTML5 semantic landmarks instead of un-roled <div> tags.",
+        })
+
+    # 3. Heading Structure & Single H1 (WCAG 1.3.1 / 2.4.6)
+    h1_count = len([tag for tag, attrs in analyzer.headings if tag == "h1"])
+    total_headings = len(analyzer.headings)
+    if h1_count == 1:
+        v1_checks.append({
+            "code": "GS-WCAG-HEADINGS",
+            "name": "Heading Architecture & Single H1",
+            "status": "PASS",
+            "score": 100,
+            "summary": f"Single primary <h1> detected with {total_headings} total structured heading elements.",
+            "evidence": f"h1_count={h1_count}, total_headings={total_headings}",
+            "remediation": "No remediation required. Heading hierarchy satisfies WCAG 2.4.6.",
+        })
+    elif h1_count > 1:
+        v1_checks.append({
+            "code": "GS-WCAG-HEADINGS",
+            "name": "Heading Architecture & Single H1",
+            "status": "WARN",
+            "score": 60,
+            "summary": f"Multiple <h1> elements ({h1_count}) detected. Document should have exactly one primary title.",
+            "evidence": f"{h1_count} h1 tags identified",
+            "remediation": "Retain one page-level <h1>; demote sub-section titles to <h2> or <h3>.",
+        })
+    else:
+        v1_checks.append({
+            "code": "GS-WCAG-HEADINGS",
+            "name": "Heading Architecture & Single H1",
+            "status": "FAIL",
+            "score": 0,
+            "summary": "No primary <h1> element found on page.",
+            "evidence": "h1 count is 0",
+            "remediation": "Add an explicit <h1> element describing the main page topic.",
+        })
+
+    # 4. Form Control Labelling (WCAG 3.3.2 / 4.1.2)
+    inputs_to_check = [
+        (tag, attrs) for tag, attrs in analyzer.inputs
+        if attrs.get("type") not in ("hidden", "submit", "button", "image", "reset")
+    ]
+    if not inputs_to_check:
+        v1_checks.append({
+            "code": "GS-WCAG-LABELS",
+            "name": "Form Control Labelling",
+            "status": "PASS",
+            "score": 100,
+            "summary": "No interactive form inputs present on this view (automatic pass).",
+            "evidence": "inputs_to_check=0",
+            "remediation": "Ensure newly added form controls include matching <label for='...'> tags.",
+        })
+    else:
+        labelled = 0
+        unlabelled_samples = []
+        for tag, attrs in inputs_to_check:
+            ctrl_id = attrs.get("id")
+            has_explicit_label = False
+            # Check if for="ctrl_id" exists in document
+            if ctrl_id and f'for="{ctrl_id}"' in body_text:
+                has_explicit_label = True
+            elif "aria-label" in attrs or "aria-labelledby" in attrs:
+                has_explicit_label = True
+            elif attrs.get("title"):
+                has_explicit_label = True
+
+            if has_explicit_label:
+                labelled += 1
+            else:
+                unlabelled_samples.append(f"<{tag} name='{attrs.get('name', 'unnamed')}' id='{ctrl_id}'>")
+
+        label_ratio = round((labelled / len(inputs_to_check)) * 100)
+        if label_ratio == 100:
+            v1_checks.append({
+                "code": "GS-WCAG-LABELS",
+                "name": "Form Control Labelling",
+                "status": "PASS",
+                "score": 100,
+                "summary": f"All {len(inputs_to_check)} form controls have explicit accessible labels.",
+                "evidence": f"labelled={labelled}/{len(inputs_to_check)}",
+                "remediation": "No remediation required. Form labelling satisfies WCAG 3.3.2.",
+            })
+        else:
+            v1_checks.append({
+                "code": "GS-WCAG-LABELS",
+                "name": "Form Control Labelling",
+                "status": "FAIL",
+                "score": label_ratio,
+                "summary": f"{len(inputs_to_check) - labelled} of {len(inputs_to_check)} form controls lack accessible labels.",
+                "evidence": f"Unlabelled controls: {', '.join(unlabelled_samples[:3])}",
+                "remediation": "Every <input>, <select>, and <textarea> must have a corresponding <label for='id'> or aria-label.",
+            })
+
+    # 5. Document Language (WCAG 3.1.1)
+    doc_lang = analyzer.html_attrs.get("lang", "").strip()
+    if doc_lang:
+        v1_checks.append({
+            "code": "GS-WCAG-LANG",
+            "name": "Document Language Declaration",
+            "status": "PASS",
+            "score": 100,
+            "summary": f"Valid document language declared: lang='{doc_lang}'.",
+            "evidence": f"html lang='{doc_lang}'",
+            "remediation": "No remediation required. Language declaration conforms to WCAG 3.1.1.",
+        })
+    else:
+        v1_checks.append({
+            "code": "GS-WCAG-LANG",
+            "name": "Document Language Declaration",
+            "status": "FAIL",
+            "score": 0,
+            "summary": "Root <html> tag lacks mandatory 'lang' attribute.",
+            "evidence": "Missing lang attribute in <html>",
+            "remediation": "Declare document language on root element, e.g. <html lang='en-GB'>.",
+        })
+
+    # 6. Image Alternative Text (WCAG 1.1.1)
+    if not analyzer.images:
+        v1_checks.append({
+            "code": "GS-WCAG-IMGALT",
+            "name": "Image Alternative Text",
+            "status": "PASS",
+            "score": 100,
+            "summary": "No <img> elements detected on page (automatic pass).",
+            "evidence": "images_count=0",
+            "remediation": "Ensure any future images declare descriptive alt attributes.",
+        })
+    else:
+        with_alt = [img for img in analyzer.images if "alt" in img]
+        alt_ratio = round((len(with_alt) / len(analyzer.images)) * 100)
+        if alt_ratio == 100:
+            v1_checks.append({
+                "code": "GS-WCAG-IMGALT",
+                "name": "Image Alternative Text",
+                "status": "PASS",
+                "score": 100,
+                "summary": f"All {len(analyzer.images)} images provide explicit alt attributes.",
+                "evidence": f"with_alt={len(with_alt)}/{len(analyzer.images)}",
+                "remediation": "No remediation required. All images satisfy WCAG 1.1.1.",
+            })
+        else:
+            missing_count = len(analyzer.images) - len(with_alt)
+            v1_checks.append({
+                "code": "GS-WCAG-IMGALT",
+                "name": "Image Alternative Text",
+                "status": "FAIL",
+                "score": alt_ratio,
+                "summary": f"{missing_count} of {len(analyzer.images)} images missing 'alt' attributes.",
+                "evidence": f"missing_alt={missing_count}",
+                "remediation": "Provide descriptive alt text for informative images, or alt='' for decorative assets.",
+            })
+
+    # 7. Interactive Controls Semantics (WCAG 4.1.2)
+    if not analyzer.interactive_divs:
+        v1_checks.append({
+            "code": "GS-WCAG-INTERACTIVE",
+            "name": "Interactive Control Semantics",
+            "status": "PASS",
+            "score": 100,
+            "summary": "Zero un-roled generic <div> or <span> controls detected.",
+            "evidence": "interactive_divs=0",
+            "remediation": "No remediation required. Native <button> and <a> elements used.",
+        })
+    else:
+        v1_checks.append({
+            "code": "GS-WCAG-INTERACTIVE",
+            "name": "Interactive Control Semantics",
+            "status": "FAIL",
+            "score": 40,
+            "summary": f"{len(analyzer.interactive_divs)} generic elements styled as interactive buttons without full keyboard semantics.",
+            "evidence": f"{analyzer.interactive_divs[:2]}",
+            "remediation": "Replace clickable <div>/<span> elements with native <button> or <a> tags with focus indicators.",
+        })
+
+    # 8. Dynamic State & Live Region (WCAG 4.1.3)
+    if analyzer.aria_live_found:
+        v1_checks.append({
+            "code": "GS-WCAG-LIVE",
+            "name": "Dynamic Live Region & Feedback",
+            "status": "PASS",
+            "score": 100,
+            "summary": "Accessible live region detected (aria-live / role='status') for dynamic status updates.",
+            "evidence": "aria-live or status role found",
+            "remediation": "No remediation required. Conforms to WCAG 4.1.3.",
+        })
+    elif analyzer.forms:
+        v1_checks.append({
+            "code": "GS-WCAG-LIVE",
+            "name": "Dynamic Live Region & Feedback",
+            "status": "WARN",
+            "score": 60,
+            "summary": "Page contains interactive forms but lacks an explicit aria-live status region for announcements.",
+            "evidence": "forms present without aria-live container",
+            "remediation": "Add an accessible live announcement region such as <div aria-live='polite' class='gov-status-region'>.",
+        })
+    else:
+        v1_checks.append({
+            "code": "GS-WCAG-LIVE",
+            "name": "Dynamic Live Region & Feedback",
+            "status": "PASS",
+            "score": 90,
+            "summary": "Informational page without dynamic form mutation requirements.",
+            "evidence": "Static content presentation",
+            "remediation": "Add an aria-live region if dynamic user alerts are introduced.",
+        })
+
+    # 9. Touch Target Scalability (WCAG 2.5.8)
+    viewport_meta = [m.get("content", "") for m in analyzer.meta_tags if m.get("name") == "viewport"]
+    vp_content = viewport_meta[0] if viewport_meta else ""
+    if "user-scalable=no" in vp_content or "maximum-scale=1" in vp_content:
+        v1_checks.append({
+            "code": "GS-WCAG-TARGETS",
+            "name": "Touch Target Scalability & Zoom",
+            "status": "FAIL",
+            "score": 30,
+            "summary": "Viewport meta tag restricts pinch-to-zoom (user-scalable=no or maximum-scale=1).",
+            "evidence": f"viewport: {vp_content}",
+            "remediation": "Remove 'user-scalable=no' and 'maximum-scale=1' to permit users to zoom up to 400% (WCAG 1.4.4).",
+        })
+    else:
+        v1_checks.append({
+            "code": "GS-WCAG-TARGETS",
+            "name": "Touch Target Scalability & Zoom",
+            "status": "PASS",
+            "score": 100,
+            "summary": "Viewport allows unrestricted user zooming and responsive touch reflow.",
+            "evidence": f"viewport: {vp_content or 'Default responsive baseline'}",
+            "remediation": "Ensure interactive buttons maintain minimum 44x44 CSS px dimensions in styles.",
+        })
+
+    # --------------------------------------------------------------------------
+    # VECTOR 2: DEFENSIVE SECURITY & TRANSPORT (Zero Trust / CSP)
+    # --------------------------------------------------------------------------
+    v2_checks = []
+
+    # 1. Content Security Policy (CSP)
+    csp_header = resp_headers.get("content-security-policy", "")
+    if csp_header:
+        v2_checks.append({
+            "code": "GS-SEC-CSP",
+            "name": "Content Security Policy (CSP)",
+            "status": "PASS",
+            "score": 100,
+            "summary": "Strict Content-Security-Policy header enforced at the HTTP response boundary.",
+            "evidence": f"CSP: {csp_header[:80]}...",
+            "remediation": "No remediation required. CSP header configured.",
+        })
+    else:
+        v2_checks.append({
+            "code": "GS-SEC-CSP",
+            "name": "Content Security Policy (CSP)",
+            "status": "FAIL",
+            "score": 0,
+            "summary": "No Content-Security-Policy header received in HTTP response.",
+            "evidence": "content-security-policy header absent",
+            "remediation": "Configure HTTP response boundary CSP: default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self';",
+        })
+
+    # 2. Anti-Clickjacking & Frame Restrictions
+    x_frame = resp_headers.get("x-frame-options", "").upper()
+    has_frame_ancestors = "frame-ancestors" in csp_header.lower()
+    if has_frame_ancestors or x_frame in ("DENY", "SAMEORIGIN"):
+        v2_checks.append({
+            "code": "GS-SEC-FRAMES",
+            "name": "Anti-Clickjacking Frame Lockdown",
+            "status": "PASS",
+            "score": 100,
+            "summary": "Framing restricted via frame-ancestors or X-Frame-Options against clickjacking attacks.",
+            "evidence": f"frame-ancestors={has_frame_ancestors}, X-Frame-Options={x_frame or 'None'}",
+            "remediation": "No remediation required. Clickjacking protection active.",
+        })
+    else:
+        v2_checks.append({
+            "code": "GS-SEC-FRAMES",
+            "name": "Anti-Clickjacking Frame Lockdown",
+            "status": "FAIL",
+            "score": 0,
+            "summary": "Page does not restrict framing via frame-ancestors or X-Frame-Options.",
+            "evidence": "Neither frame-ancestors nor X-Frame-Options found",
+            "remediation": "Set CSP frame-ancestors 'none' or 'self', or send header 'X-Frame-Options: DENY'.",
+        })
+
+    # 3. Unsafe Script Execution Ban
+    has_unsafe_inline = "'unsafe-inline'" in csp_header
+    has_unsafe_eval = "'unsafe-eval'" in csp_header
+    if not csp_header:
+        v2_checks.append({
+            "code": "GS-SEC-EXEC",
+            "name": "Unsafe Script Execution Policy",
+            "status": "FAIL",
+            "score": 0,
+            "summary": "Cannot enforce script policy without active CSP boundary.",
+            "evidence": "CSP absent",
+            "remediation": "Implement CSP with explicit script-src denying 'unsafe-inline' and 'unsafe-eval'.",
+        })
+    elif not has_unsafe_inline and not has_unsafe_eval:
+        v2_checks.append({
+            "code": "GS-SEC-EXEC",
+            "name": "Unsafe Script Execution Policy",
+            "status": "PASS",
+            "score": 100,
+            "summary": "CSP strictly forbids both 'unsafe-inline' and 'unsafe-eval' script execution.",
+            "evidence": "Zero unsafe script directives detected in CSP",
+            "remediation": "No remediation required. Complies with Government Standard defensive CSP contract.",
+        })
+    else:
+        unsafe_directives = []
+        if has_unsafe_inline: unsafe_directives.append("'unsafe-inline'")
+        if has_unsafe_eval: unsafe_directives.append("'unsafe-eval'")
+        v2_checks.append({
+            "code": "GS-SEC-EXEC",
+            "name": "Unsafe Script Execution Policy",
+            "status": "FAIL",
+            "score": 30,
+            "summary": f"CSP weakens execution boundaries by permitting {', '.join(unsafe_directives)}.",
+            "evidence": f"CSP script directives: {', '.join(unsafe_directives)}",
+            "remediation": "Remove unsafe-inline and unsafe-eval; externalise inline scripts or use cryptographic nonces.",
+        })
+
+    # 4. Transport Security & HSTS
+    hsts_header = resp_headers.get("strict-transport-security", "")
+    if is_localhost:
+        v2_checks.append({
+            "code": "GS-SEC-HSTS",
+            "name": "Transport Layer Security & HSTS",
+            "status": "PASS",
+            "score": 100,
+            "summary": "Local development loopback environment (HSTS verification waived for local dev).",
+            "evidence": f"Local host: {parsed_url.hostname}",
+            "remediation": "Ensure HSTS (Strict-Transport-Security) is active when deploying to public domains.",
+        })
+    elif parsed_url.scheme == "https" and hsts_header:
+        v2_checks.append({
+            "code": "GS-SEC-HSTS",
+            "name": "Transport Layer Security & HSTS",
+            "status": "PASS",
+            "score": 100,
+            "summary": "Enforced HTTPS with Strict-Transport-Security (HSTS) header active.",
+            "evidence": f"HSTS: {hsts_header}",
+            "remediation": "No remediation required. Transport security satisfies standard.",
+        })
+    elif parsed_url.scheme == "https":
+        v2_checks.append({
+            "code": "GS-SEC-HSTS",
+            "name": "Transport Layer Security & HSTS",
+            "status": "WARN",
+            "score": 50,
+            "summary": "HTTPS active, but Strict-Transport-Security (HSTS) header is missing.",
+            "evidence": "Strict-Transport-Security header not present",
+            "remediation": "Add header: Strict-Transport-Security: max-age=31536000; includeSubDomains; preload",
+        })
+    else:
+        v2_checks.append({
+            "code": "GS-SEC-HSTS",
+            "name": "Transport Layer Security & HSTS",
+            "status": "FAIL",
+            "score": 0,
+            "summary": "Insecure plaintext HTTP connection detected on non-local domain.",
+            "evidence": f"Scheme: {parsed_url.scheme}",
+            "remediation": "Migrate application to HTTPS and enforce TLS 1.3 encryption across all public traffic.",
+        })
+
+    # 5. MIME Sniffing Prevention
+    x_content_type = resp_headers.get("x-content-type-options", "").lower()
+    if x_content_type == "nosniff":
+        v2_checks.append({
+            "code": "GS-SEC-SNIFF",
+            "name": "MIME Sniffing Defence",
+            "status": "PASS",
+            "score": 100,
+            "summary": "X-Content-Type-Options: nosniff header prevents browser MIME confusion attacks.",
+            "evidence": "X-Content-Type-Options: nosniff",
+            "remediation": "No remediation required. Header properly configured.",
+        })
+    else:
+        v2_checks.append({
+            "code": "GS-SEC-SNIFF",
+            "name": "MIME Sniffing Defence",
+            "status": "FAIL",
+            "score": 0,
+            "summary": "Missing X-Content-Type-Options: nosniff header.",
+            "evidence": f"Current value: '{x_content_type}'",
+            "remediation": "Add HTTP response header: X-Content-Type-Options: nosniff",
+        })
+
+    # 6. Referrer Policy Governance
+    referrer_policy = resp_headers.get("referrer-policy", "")
+    if referrer_policy:
+        v2_checks.append({
+            "code": "GS-SEC-REFERRER",
+            "name": "Referrer Policy Governance",
+            "status": "PASS",
+            "score": 100,
+            "summary": f"Referrer-Policy declared: '{referrer_policy}'.",
+            "evidence": f"Referrer-Policy: {referrer_policy}",
+            "remediation": "No remediation required. Referrer leakage controlled.",
+        })
+    else:
+        v2_checks.append({
+            "code": "GS-SEC-REFERRER",
+            "name": "Referrer Policy Governance",
+            "status": "WARN",
+            "score": 40,
+            "summary": "No explicit Referrer-Policy header declared.",
+            "evidence": "Referrer-Policy header absent",
+            "remediation": "Add HTTP header: Referrer-Policy: strict-origin-when-cross-origin",
+        })
+
+    # 7. Permissions Policy
+    perm_policy = resp_headers.get("permissions-policy", "")
+    if perm_policy:
+        v2_checks.append({
+            "code": "GS-SEC-PERMISSIONS",
+            "name": "Feature & Permissions Policy",
+            "status": "PASS",
+            "score": 100,
+            "summary": "Permissions-Policy header active, restricting sensitive device hardware access.",
+            "evidence": f"Permissions-Policy: {perm_policy[:60]}...",
+            "remediation": "No remediation required. Feature permissions governed.",
+        })
+    else:
+        v2_checks.append({
+            "code": "GS-SEC-PERMISSIONS",
+            "name": "Feature & Permissions Policy",
+            "status": "WARN",
+            "score": 40,
+            "summary": "Permissions-Policy header not configured.",
+            "evidence": "Permissions-Policy absent",
+            "remediation": "Configure Permissions-Policy header, e.g. camera=(), microphone=(), geolocation=()",
+        })
+
+    # 8. Inline Event Handlers & javascript: URLs
+    if not analyzer.inline_event_handlers:
+        v2_checks.append({
+            "code": "GS-SEC-HANDLERS",
+            "name": "Inline Handler & Pseudo-URL Hygiene",
+            "status": "PASS",
+            "score": 100,
+            "summary": "Zero inline event attributes (onclick) or javascript: URLs detected in markup.",
+            "evidence": "inline_event_handlers=0",
+            "remediation": "No remediation required. Code structure complies with CSP standards.",
+        })
+    else:
+        v2_checks.append({
+            "code": "GS-SEC-HANDLERS",
+            "name": "Inline Handler & Pseudo-URL Hygiene",
+            "status": "FAIL",
+            "score": 40,
+            "summary": f"{len(analyzer.inline_event_handlers)} inline event handlers or javascript: pseudo-URLs detected.",
+            "evidence": f"Sample handlers: {analyzer.inline_event_handlers[:2]}",
+            "remediation": "Attach event listeners via addEventListener in external JavaScript files; remove inline handlers.",
+        })
+
+    # 9. Server Header Minimisation
+    server_header = resp_headers.get("server", "")
+    x_powered_by = resp_headers.get("x-powered-by", "")
+    leaks_os_or_patch = any(term in server_header for term in ("Debian", "Ubuntu", "Apache/2.4", "nginx/1.")) or x_powered_by
+    if leaks_os_or_patch:
+        v2_checks.append({
+            "code": "GS-SEC-LEAKS",
+            "name": "Server Information Disclosure",
+            "status": "WARN",
+            "score": 40,
+            "summary": "Server or X-Powered-By header discloses underlying software version or operating system details.",
+            "evidence": f"Server: '{server_header}', X-Powered-By: '{x_powered_by}'",
+            "remediation": "Suppress X-Powered-By and configure server tokens to Prod/minimal (e.g. ServerTokens Prod).",
+        })
+    else:
+        v2_checks.append({
+            "code": "GS-SEC-LEAKS",
+            "name": "Server Information Disclosure",
+            "status": "PASS",
+            "score": 100,
+            "summary": "Server headers properly minimised or generic; zero runtime signatures exposed.",
+            "evidence": f"Server: '{server_header or 'Suppressed'}', X-Powered-By: '{x_powered_by or 'None'}'",
+            "remediation": "No remediation required. Server banner hygiene maintained.",
+        })
+
+    # --------------------------------------------------------------------------
+    # VECTOR 3: RESILIENCE & PROGRESSIVE ENHANCEMENT (Public Sector Reliability)
+    # --------------------------------------------------------------------------
+    v3_checks = []
+
+    # 1. Server-Side Rendered Core Content Payload
+    total_human_text = sum(len(t) for t in analyzer.text_chunks)
+    if total_human_text > 800:
+        v3_checks.append({
+            "code": "GS-RES-SSR",
+            "name": "Server-Rendered Content Baseline",
+            "status": "PASS",
+            "score": 100,
+            "summary": f"Substantive server-rendered content delivered ({total_human_text} characters of structured text).",
+            "evidence": f"Initial HTML text length: {total_human_text} chars",
+            "remediation": "No remediation required. Progressive enhancement baseline satisfied.",
+        })
+    elif total_human_text > 250:
+        v3_checks.append({
+            "code": "GS-RES-SSR",
+            "name": "Server-Rendered Content Baseline",
+            "status": "WARN",
+            "score": 70,
+            "summary": f"Limited server-rendered text ({total_human_text} chars). Ensure core reading journey does not require JS.",
+            "evidence": f"Initial text: {total_human_text} chars",
+            "remediation": "Render core page prose and headings on the server rather than relying on client hydration.",
+        })
+    else:
+        v3_checks.append({
+            "code": "GS-RES-SSR",
+            "name": "Server-Rendered Content Baseline",
+            "status": "FAIL",
+            "score": 20,
+            "summary": "Blank or empty client shell detected. Page delivers minimal HTML and relies entirely on client JavaScript.",
+            "evidence": f"Initial text: {total_human_text} chars (< 250 chars)",
+            "remediation": "Implement server-side rendering (SSR) or static pre-rendering so content is legible with JavaScript disabled.",
+        })
+
+    # 2. Progressive Form Handling
+    if not analyzer.forms:
+        v3_checks.append({
+            "code": "GS-RES-FORMS",
+            "name": "Progressive Form Handling",
+            "status": "PASS",
+            "score": 100,
+            "summary": "No form elements present on this view (automatic pass).",
+            "evidence": "forms=0",
+            "remediation": "Ensure future forms declare explicit method and action attributes.",
+        })
+    else:
+        progressive_forms = [
+            f for f in analyzer.forms
+            if f.get("method", "").upper() in ("POST", "GET") and f.get("action", "") not in ("", "#")
+        ]
+        if len(progressive_forms) == len(analyzer.forms):
+            v3_checks.append({
+                "code": "GS-RES-FORMS",
+                "name": "Progressive Form Handling",
+                "status": "PASS",
+                "score": 100,
+                "summary": f"All {len(analyzer.forms)} forms specify explicit HTTP methods and valid action endpoints.",
+                "evidence": f"progressive={len(progressive_forms)}/{len(analyzer.forms)}",
+                "remediation": "No remediation required. Forms operate cleanly without JavaScript.",
+            })
+        else:
+            v3_checks.append({
+                "code": "GS-RES-FORMS",
+                "name": "Progressive Form Handling",
+                "status": "WARN",
+                "score": 60,
+                "summary": "Forms lack standard fallback action/method attributes, risking breakage if JavaScript fails.",
+                "evidence": f"Non-fallback forms detected out of {len(analyzer.forms)} forms",
+                "remediation": "Declare explicit method='POST' and a server-side action endpoint on all <form> tags.",
+            })
+
+    # 3. Server Response Latency (TTFB)
+    if latency_ms < 400:
+        v3_checks.append({
+            "code": "GS-RES-LATENCY",
+            "name": "Server Response Latency (TTFB)",
+            "status": "PASS",
+            "score": 100,
+            "summary": f"High-velocity server response: {latency_ms}ms.",
+            "evidence": f"Latency: {latency_ms}ms (< 400ms target)",
+            "remediation": "No remediation required. Server response latency is exemplary.",
+        })
+    elif latency_ms < 1000:
+        v3_checks.append({
+            "code": "GS-RES-LATENCY",
+            "name": "Server Response Latency (TTFB)",
+            "status": "PASS",
+            "score": 85,
+            "summary": f"Acceptable server response latency: {latency_ms}ms.",
+            "evidence": f"Latency: {latency_ms}ms",
+            "remediation": "Consider caching or opcode optimisation to reduce latency below 400ms.",
+        })
+    elif latency_ms < 2000:
+        v3_checks.append({
+            "code": "GS-RES-LATENCY",
+            "name": "Server Response Latency (TTFB)",
+            "status": "WARN",
+            "score": 60,
+            "summary": f"Elevated server response latency: {latency_ms}ms.",
+            "evidence": f"Latency: {latency_ms}ms (> 1000ms threshold)",
+            "remediation": "Audit backend query latency, database indexing, and static caching layers.",
+        })
+    else:
+        v3_checks.append({
+            "code": "GS-RES-LATENCY",
+            "name": "Server Response Latency (TTFB)",
+            "status": "FAIL",
+            "score": 30,
+            "summary": f"Critical server response latency: {latency_ms}ms exceeding budget.",
+            "evidence": f"Latency: {latency_ms}ms (> 2000ms)",
+            "remediation": "Diagnose upstream bottlenecks; enable edge caching or microVM fast-paths.",
+        })
+
+    # 4. HTML Payload Efficiency Budget
+    kb_size = round(body_length / 1024, 1)
+    if kb_size < 100:
+        v3_checks.append({
+            "code": "GS-RES-BUDGET",
+            "name": "HTML Payload Efficiency Budget",
+            "status": "PASS",
+            "score": 100,
+            "summary": f"Compact HTML document payload: {kb_size} KB (< 100 KB budget).",
+            "evidence": f"Document size: {kb_size} KB",
+            "remediation": "No remediation required. Initial payload satisfies performance budget.",
+        })
+    elif kb_size < 250:
+        v3_checks.append({
+            "code": "GS-RES-BUDGET",
+            "name": "HTML Payload Efficiency Budget",
+            "status": "WARN",
+            "score": 80,
+            "summary": f"Moderate HTML payload: {kb_size} KB (approaching 100 KB public sector target).",
+            "evidence": f"Document size: {kb_size} KB",
+            "remediation": "Prune redundant DOM wrappers and avoid embedding large inline data chunks in HTML.",
+        })
+    else:
+        v3_checks.append({
+            "code": "GS-RES-BUDGET",
+            "name": "HTML Payload Efficiency Budget",
+            "status": "FAIL",
+            "score": 40,
+            "summary": f"Bloated HTML document: {kb_size} KB exceeding 250 KB efficiency threshold.",
+            "evidence": f"Document size: {kb_size} KB",
+            "remediation": "Eliminate inline SVGs, huge JSON state blobs, or excessive div nesting in initial HTML.",
+        })
+
+    # 5. HTTP Status & Character Encoding
+    content_type_header = resp_headers.get("content-type", "")
+    has_utf8 = "utf-8" in content_type_header.lower()
+    if status_code == 200 and has_utf8:
+        v3_checks.append({
+            "code": "GS-RES-HTTP",
+            "name": "HTTP Status & Encoding Hygiene",
+            "status": "PASS",
+            "score": 100,
+            "summary": "Clean HTTP 200 OK with explicit UTF-8 charset declaration.",
+            "evidence": f"Status: 200, Content-Type: {content_type_header}",
+            "remediation": "No remediation required. Header encoding conforms to standards.",
+        })
+    elif status_code == 200:
+        v3_checks.append({
+            "code": "GS-RES-HTTP",
+            "name": "HTTP Status & Encoding Hygiene",
+            "status": "WARN",
+            "score": 80,
+            "summary": "HTTP 200 OK, but Content-Type header lacks explicit UTF-8 charset declaration.",
+            "evidence": f"Content-Type: {content_type_header}",
+            "remediation": "Set Content-Type: text/html; charset=utf-8 explicitly in web server responses.",
+        })
+    else:
+        v3_checks.append({
+            "code": "GS-RES-HTTP",
+            "name": "HTTP Status & Encoding Hygiene",
+            "status": "FAIL",
+            "score": 20,
+            "summary": f"Non-success status code returned: HTTP {status_code}.",
+            "evidence": f"Status: {status_code}",
+            "remediation": "Verify server routing and authentication gates to return HTTP 200 OK for standard views.",
+        })
+
+    # 6. Responsive Viewport Declaration
+    if viewport_meta:
+        v3_checks.append({
+            "code": "GS-RES-VIEWPORT",
+            "name": "Responsive Viewport Declaration",
+            "status": "PASS",
+            "score": 100,
+            "summary": "Standard responsive viewport meta tag declared.",
+            "evidence": f"content='{viewport_meta[0]}'",
+            "remediation": "No remediation required. Layout adapts to mobile viewports.",
+        })
+    else:
+        v3_checks.append({
+            "code": "GS-RES-VIEWPORT",
+            "name": "Responsive Viewport Declaration",
+            "status": "FAIL",
+            "score": 0,
+            "summary": "Missing <meta name='viewport'> tag; mobile browsers will default to 980px desktop emulation.",
+            "evidence": "No viewport meta tag found in <head>",
+            "remediation": "Add <meta name='viewport' content='width=device-width, initial-scale=1.0'> to <head>.",
+        })
+
+    # 7. Safe DOM Sinks & Execution
+    if not analyzer.dangerous_sinks:
+        v3_checks.append({
+            "code": "GS-RES-SINKS",
+            "name": "DOM Injection & Script Sinks",
+            "status": "PASS",
+            "score": 100,
+            "summary": "Zero dangerous execution patterns (eval, document.write) detected in page scripts.",
+            "evidence": "dangerous_sinks=0",
+            "remediation": "No remediation required. Complies with defensive frontend guidelines.",
+        })
+    else:
+        v3_checks.append({
+            "code": "GS-RES-SINKS",
+            "name": "DOM Injection & Script Sinks",
+            "status": "FAIL",
+            "score": 40,
+            "summary": f"Detected risky script sinks in page: {', '.join(set(analyzer.dangerous_sinks))}.",
+            "evidence": f"Sinks: {analyzer.dangerous_sinks[:3]}",
+            "remediation": "Replace document.write() and eval() with secure DOM APIs like textContent and appendChild().",
+        })
+
+    # 8. Asset Protocol & Mixed Content Integrity
+    mixed_content = []
+    if parsed_url.scheme == "https":
+        for src in analyzer.script_sources + analyzer.stylesheets + [img.get("src", "") for img in analyzer.images]:
+            if src.startswith("http://"):
+                mixed_content.append(src)
+
+    if not mixed_content:
+        v3_checks.append({
+            "code": "GS-RES-MIXED",
+            "name": "Asset Protocol & Mixed Content",
+            "status": "PASS",
+            "score": 100,
+            "summary": "All asset dependencies use secure HTTPS or relative protocols (zero mixed content).",
+            "evidence": "mixed_content=0",
+            "remediation": "No remediation required. Asset delivery is secure.",
+        })
+    else:
+        v3_checks.append({
+            "code": "GS-RES-MIXED",
+            "name": "Asset Protocol & Mixed Content",
+            "status": "FAIL",
+            "score": 20,
+            "summary": f"Detected {len(mixed_content)} insecure plaintext HTTP asset requests on HTTPS domain.",
+            "evidence": f"Sample assets: {mixed_content[:2]}",
+            "remediation": "Upgrade asset links to relative paths or explicit https:// URIs.",
+        })
+
+    # 9. Caching & Compression Signals
+    encoding_header = resp_headers.get("content-encoding", "")
+    cache_control = resp_headers.get("cache-control", "")
+    etag_header = resp_headers.get("etag", "")
+    if encoding_header or cache_control or etag_header:
+        v3_checks.append({
+            "code": "GS-RES-CACHE",
+            "name": "Caching & Compression Signals",
+            "status": "PASS",
+            "score": 100,
+            "summary": "Performance headers active (compression/cache-control signals identified).",
+            "evidence": f"encoding={encoding_header or 'None'}, cache-control={cache_control or 'None'}, etag={bool(etag_header)}",
+            "remediation": "No remediation required. Server configures transmission caching.",
+        })
+    else:
+        v3_checks.append({
+            "code": "GS-RES-CACHE",
+            "name": "Caching & Compression Signals",
+            "status": "WARN",
+            "score": 60,
+            "summary": "Neither compression (gzip/br) nor caching headers (Cache-Control/ETag) observed.",
+            "evidence": "Headers absent",
+            "remediation": "Enable gzip/brotli compression and specify Cache-Control headers for static assets.",
+        })
+
+    # --------------------------------------------------------------------------
+    # COMPUTE SCORES (RULE OF THREES)
+    # --------------------------------------------------------------------------
+    def calc_vector_score(checks):
+        return round(sum(c["score"] for c in checks) / len(checks))
+
+    v1_score = calc_vector_score(v1_checks)
+    v2_score = calc_vector_score(v2_checks)
+    v3_score = calc_vector_score(v3_checks)
+    overall_score = round((v1_score + v2_score + v3_score) / 3)
+
+    return {
+        "error": False,
+        "url": url,
+        "final_url": final_url,
+        "host": parsed_url.hostname or "unknown",
+        "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "latency_ms": latency_ms,
+        "status_code": status_code,
+        "body_length_kb": kb_size,
+        "overall_score": overall_score,
+        "vectors": [
+            {
+                "id": "vector-1",
+                "name": "Accessibility & Semantics",
+                "standard": "WCAG 2.2 Level AA & HTML5",
+                "score": v1_score,
+                "checks": v1_checks,
+            },
+            {
+                "id": "vector-2",
+                "name": "Defensive Security & Transport",
+                "standard": "Zero Trust, CSP Contract & TLS",
+                "score": v2_score,
+                "checks": v2_checks,
+            },
+            {
+                "id": "vector-3",
+                "name": "Resilience & Progressive Enhancement",
+                "standard": "Public Sector Reliability & Performance",
+                "score": v3_score,
+                "checks": v3_checks,
+            },
+        ],
+    }
+
+
+def generate_html_report(audit_data: dict) -> str:
+    """Generates a standalone, beautiful Lighthouse-inspired HTML report."""
+    def get_color(score: int) -> str:
+        if score >= 90:
+            return "#0cce6b" # Good (Lighthouse Green)
+        elif score >= 50:
+            return "#ffa400" # Warning (Lighthouse Orange)
+        return "#ff4e42"     # Poor (Lighthouse Red)
+
+    def get_dashoffset(score: int) -> float:
+        # Circumference = 2 * PI * 40 ~= 251.32
+        circumference = 251.32
+        return round(circumference * (1 - (score / 100)), 2)
+
+    overall = audit_data["overall_score"]
+    overall_color = get_color(overall)
+    overall_dash = get_dashoffset(overall)
+
+    vector_cards = []
+    vector_sections = []
+
+    for v in audit_data["vectors"]:
+        v_score = v["score"]
+        v_color = get_color(v_score)
+        v_dash = get_dashoffset(v_score)
+
+        # Dashboard Top Metric Card
+        vector_cards.append(f"""
+        <div class="gov-score-dial">
+          <div class="gov-gauge-container">
+            <svg class="gov-gauge-svg" viewBox="0 0 100 100">
+              <circle class="gov-gauge-bg" cx="50" cy="50" r="40" />
+              <circle class="gov-gauge-arc" cx="50" cy="50" r="40"
+                      stroke="{v_color}" stroke-dasharray="251.32" stroke-dashoffset="{v_dash}" />
+            </svg>
+            <div class="gov-gauge-text" style="color: {v_color};">{v_score}%</div>
+          </div>
+          <div class="gov-dial-label">{html.escape(v['name'])}</div>
+          <div class="gov-dial-sub">{html.escape(v['standard'])}</div>
+        </div>
+        """)
+
+        # Vector Detailed Section
+        check_cards = []
+        for c in v["checks"]:
+            st = c["status"]
+            badge_class = "gov-badge-pass" if st == "PASS" else ("gov-badge-warn" if st == "WARN" else "gov-badge-fail")
+            icon = "✓" if st == "PASS" else ("!" if st == "WARN" else "✕")
+            score_color = get_color(c["score"])
+
+            check_cards.append(f"""
+            <div class="gov-check-card {badge_class}-card">
+              <div class="gov-check-header">
+                <div class="gov-check-title-group">
+                  <span class="gov-badge {badge_class}"><span class="gov-icon">{icon}</span> {st}</span>
+                  <span class="gov-check-code">{html.escape(c['code'])}</span>
+                  <strong class="gov-check-name">{html.escape(c['name'])}</strong>
+                </div>
+                <div class="gov-check-score" style="color: {score_color};">{c['score']}/100</div>
+              </div>
+              <div class="gov-check-summary">{html.escape(c['summary'])}</div>
+              <div class="gov-check-telemetry">
+                <div class="gov-telemetry-row">
+                  <span class="gov-telemetry-label">Evidence:</span>
+                  <code class="gov-telemetry-code">{html.escape(c['evidence'])}</code>
+                </div>
+                <div class="gov-telemetry-row">
+                  <span class="gov-telemetry-label">Remediation:</span>
+                  <span class="gov-telemetry-advice">{html.escape(c['remediation'])}</span>
+                </div>
+              </div>
+            </div>
+            """)
+
+        vector_sections.append(f"""
+        <section class="gov-vector-section" id="{v['id']}">
+          <div class="gov-vector-header">
+            <div class="gov-vector-title-row">
+              <h2 class="gov-vector-title">{html.escape(v['name'])}</h2>
+              <span class="gov-vector-score-pill" style="background-color: {v_color};">{v_score}%</span>
+            </div>
+            <p class="gov-vector-desc">{html.escape(v['standard'])} &mdash; 9 automated criteria evaluated.</p>
+          </div>
+          <div class="gov-checks-grid">
+            {''.join(check_cards)}
+          </div>
+        </section>
+        """)
+
+    return f"""<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Government Standard Compliance Report &mdash; {html.escape(audit_data['host'])}</title>
+  <style>
+    :root {{
+      --gov-bg: #f8fafc;
+      --gov-card-bg: #ffffff;
+      --gov-text: #0b0c0c;
+      --gov-text-muted: #505a5f;
+      --gov-border: #d2d6dc;
+      --gov-brand: #1d70b8;
+      --gov-brand-dark: #003078;
+      --gov-green: #0cce6b;
+      --gov-orange: #ffa400;
+      --gov-red: #ff4e42;
+      --gov-code-bg: #0b0c0c;
+      --gov-code-text: #00ffe0;
+    }}
+    * {{
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }}
+    body {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background-color: var(--gov-bg);
+      color: var(--gov-text);
+      line-height: 1.5;
+      padding-bottom: 4rem;
+    }}
+    .gov-report-header {{
+      background-color: #0b0c0c;
+      color: #ffffff;
+      padding: 1.5rem 1rem;
+      border-bottom: 5px solid var(--gov-brand);
+    }}
+    .gov-container {{
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 0 1rem;
+    }}
+    .gov-header-flex {{
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 1rem;
+    }}
+    .gov-tagline {{
+      display: inline-block;
+      background: var(--gov-brand);
+      color: #ffffff;
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 2px 8px;
+      letter-spacing: 1px;
+      margin-bottom: 0.25rem;
+    }}
+    .gov-header-title {{
+      font-size: 1.5rem;
+      font-weight: 800;
+      letter-spacing: -0.5px;
+    }}
+    .gov-target-url {{
+      color: #00ffe0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.9rem;
+      text-decoration: none;
+    }}
+    .gov-target-url:hover {{
+      text-decoration: underline;
+    }}
+    .gov-meta-badges {{
+      display: flex;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }}
+    .gov-meta-pill {{
+      background: #1e293b;
+      color: #94a3b8;
+      font-size: 0.8rem;
+      padding: 4px 10px;
+      border-radius: 4px;
+      border: 1px solid #334155;
+    }}
+    .gov-meta-pill strong {{
+      color: #f1f5f9;
+    }}
+
+    /* Dashboard Scores Bar */
+    .gov-dashboard-card {{
+      background: var(--gov-card-bg);
+      border: 1px solid var(--gov-border);
+      border-radius: 8px;
+      margin-top: -1.5rem;
+      margin-bottom: 2rem;
+      padding: 1.5rem;
+      box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.05);
+    }}
+    .gov-gauges-row {{
+      display: flex;
+      justify-content: space-around;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 1.5rem;
+    }}
+    .gov-score-dial {{
+      text-align: center;
+      min-width: 140px;
+    }}
+    .gov-score-dial.gov-hero-dial {{
+      min-width: 170px;
+      border-right: 2px solid var(--gov-border);
+      padding-right: 1.5rem;
+    }}
+    .gov-gauge-container {{
+      position: relative;
+      width: 110px;
+      height: 110px;
+      margin: 0 auto;
+    }}
+    .gov-hero-dial .gov-gauge-container {{
+      width: 130px;
+      height: 130px;
+    }}
+    .gov-gauge-svg {{
+      width: 100%;
+      height: 100%;
+      transform: rotate(-90deg);
+    }}
+    .gov-gauge-bg {{
+      fill: none;
+      stroke: #e2e8f0;
+      stroke-width: 8;
+    }}
+    .gov-gauge-arc {{
+      fill: none;
+      stroke-width: 8;
+      stroke-linecap: round;
+      transition: stroke-dashoffset 0.6s ease;
+    }}
+    .gov-gauge-text {{
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      font-size: 1.5rem;
+      font-weight: 800;
+      letter-spacing: -0.5px;
+    }}
+    .gov-hero-dial .gov-gauge-text {{
+      font-size: 1.85rem;
+    }}
+    .gov-dial-label {{
+      font-weight: 700;
+      font-size: 0.95rem;
+      margin-top: 0.5rem;
+      color: var(--gov-text);
+    }}
+    .gov-dial-sub {{
+      font-size: 0.75rem;
+      color: var(--gov-text-muted);
+    }}
+
+    /* Vector Section */
+    .gov-vector-section {{
+      background: var(--gov-card-bg);
+      border: 1px solid var(--gov-border);
+      border-radius: 8px;
+      margin-bottom: 2rem;
+      padding: 1.5rem;
+      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
+    }}
+    .gov-vector-header {{
+      border-bottom: 2px solid #f1f5f9;
+      padding-bottom: 1rem;
+      margin-bottom: 1.25rem;
+    }}
+    .gov-vector-title-row {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }}
+    .gov-vector-title {{
+      font-size: 1.35rem;
+      font-weight: 800;
+    }}
+    .gov-vector-score-pill {{
+      color: #ffffff;
+      font-size: 1rem;
+      font-weight: 800;
+      padding: 4px 12px;
+      border-radius: 20px;
+    }}
+    .gov-vector-desc {{
+      color: var(--gov-text-muted);
+      font-size: 0.875rem;
+      margin-top: 0.25rem;
+    }}
+
+    /* Checks Grid & Cards */
+    .gov-checks-grid {{
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }}
+    .gov-check-card {{
+      border: 1px solid var(--gov-border);
+      border-radius: 6px;
+      padding: 1rem;
+      background: #fafafa;
+    }}
+    .gov-check-card.gov-badge-pass-card {{
+      border-left: 5px solid var(--gov-green);
+    }}
+    .gov-check-card.gov-badge-warn-card {{
+      border-left: 5px solid var(--gov-orange);
+      background: #fffdfa;
+    }}
+    .gov-check-card.gov-badge-fail-card {{
+      border-left: 5px solid var(--gov-red);
+      background: #fffafa;
+    }}
+    .gov-check-header {{
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 0.5rem;
+    }}
+    .gov-check-title-group {{
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }}
+    .gov-badge {{
+      font-size: 0.75rem;
+      font-weight: 800;
+      padding: 2px 8px;
+      border-radius: 4px;
+      color: #ffffff;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+    }}
+    .gov-badge-pass {{ background: var(--gov-green); }}
+    .gov-badge-warn {{ background: var(--gov-orange); }}
+    .gov-badge-fail {{ background: var(--gov-red); }}
+    .gov-check-code {{
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.8rem;
+      color: var(--gov-text-muted);
+    }}
+    .gov-check-name {{
+      font-size: 1rem;
+      font-weight: 700;
+    }}
+    .gov-check-score {{
+      font-size: 1.1rem;
+      font-weight: 800;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }}
+    .gov-check-summary {{
+      font-size: 0.95rem;
+      margin-bottom: 0.75rem;
+      color: var(--gov-text);
+    }}
+    .gov-check-telemetry {{
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 4px;
+      padding: 0.75rem;
+      font-size: 0.85rem;
+    }}
+    .gov-telemetry-row {{
+      display: flex;
+      gap: 0.5rem;
+      margin-bottom: 0.25rem;
+    }}
+    .gov-telemetry-row:last-child {{
+      margin-bottom: 0;
+    }}
+    .gov-telemetry-label {{
+      font-weight: 700;
+      min-width: 90px;
+      color: var(--gov-text-muted);
+    }}
+    .gov-telemetry-code {{
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      color: #0369a1;
+      word-break: break-all;
+    }}
+    .gov-telemetry-advice {{
+      color: #334155;
+    }}
+
+    /* Print & Actions */
+    .gov-actions-bar {{
+      display: flex;
+      justify-content: flex-end;
+      gap: 1rem;
+      margin-bottom: 1rem;
+    }}
+    .gov-btn {{
+      background: var(--gov-brand);
+      color: #ffffff;
+      border: 2px solid #0b0c0c;
+      box-shadow: 2px 2px 0px 0px #0b0c0c;
+      padding: 8px 16px;
+      font-weight: 700;
+      font-size: 0.875rem;
+      cursor: pointer;
+      text-decoration: none;
+    }}
+    .gov-btn:hover {{
+      background: var(--gov-brand-dark);
+    }}
+    @media print {{
+      body {{ background: #ffffff; padding: 0; }}
+      .gov-report-header {{ background: #000; -webkit-print-color-adjust: exact; }}
+      .gov-actions-bar {{ display: none; }}
+      .gov-dashboard-card, .gov-vector-section {{ box-shadow: none; border: 1px solid #000; page-break-inside: avoid; }}
+    }}
+    @media (max-width: 768px) {{
+      .gov-score-dial.gov-hero-dial {{ border-right: none; padding-right: 0; }}
+      .gov-gauges-row {{ flex-direction: column; }}
+    }}
+  </style>
+</head>
+<body>
+  <header role="banner" class="gov-report-header">
+    <div class="gov-container gov-header-flex">
+      <div>
+        <span class="gov-tagline">GOVERNMENT STANDARD // VERIFICATION ENGINE</span>
+        <h1 class="gov-header-title">Standards Compliance Report</h1>
+        <a href="{html.escape(audit_data['url'])}" target="_blank" rel="noopener" class="gov-target-url">{html.escape(audit_data['url'])}</a>
+      </div>
+      <div class="gov-meta-badges">
+        <div class="gov-meta-pill">Status: <strong>HTTP {audit_data['status_code']}</strong></div>
+        <div class="gov-meta-pill">Latency: <strong>{audit_data['latency_ms']} ms</strong></div>
+        <div class="gov-meta-pill">Size: <strong>{audit_data['body_length_kb']} KB</strong></div>
+        <div class="gov-meta-pill">Date: <strong>{html.escape(audit_data['timestamp'])}</strong></div>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" role="main" class="gov-container">
+    <div class="gov-actions-bar" style="margin-top: 1rem;">
+      <button class="gov-btn" onclick="window.print()">Print / Export PDF</button>
+    </div>
+
+    <!-- Dashboard Top Scores Bar (Rule of Threes) -->
+    <div class="gov-dashboard-card">
+      <div class="gov-gauges-row">
+        <div class="gov-score-dial gov-hero-dial">
+          <div class="gov-gauge-container">
+            <svg class="gov-gauge-svg" viewBox="0 0 100 100">
+              <circle class="gov-gauge-bg" cx="50" cy="50" r="40" />
+              <circle class="gov-gauge-arc" cx="50" cy="50" r="40"
+                      stroke="{overall_color}" stroke-dasharray="251.32" stroke-dashoffset="{overall_dash}" />
+            </svg>
+            <div class="gov-gauge-text" style="color: {overall_color};">{overall}%</div>
+          </div>
+          <div class="gov-dial-label">Overall Score</div>
+          <div class="gov-dial-sub">Aggregate Government Standard</div>
+        </div>
+        {''.join(vector_cards)}
+      </div>
+    </div>
+
+    <!-- Vectors Detailed Breakdown -->
+    {''.join(vector_sections)}
+  </main>
+</body>
+</html>
+"""
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Government Standard Automated Report Engine (Rule of Threes)"
+    )
+    parser.add_argument("url", nargs="?", default="", help="Target URL to evaluate (e.g. http://localhost:8081/ or https://ed-tech.co/)")
+    parser.add_argument("--url", dest="opt_url", default="", help="Explicit URL argument")
+    parser.add_argument("--no-open", action="store_true", help="Do not automatically open report in default browser")
+    parser.add_argument("--json", action="store_true", help="Emit raw JSON evaluation report to stdout")
+    parser.add_argument("--timeout", type=int, default=15, help="HTTP connection timeout in seconds")
+    parser.add_argument("--output-dir", default="", help="Custom output directory for saving reports")
+
+    args = parser.parse_args()
+    target_url = args.url or args.opt_url
+
+    if not target_url:
+        print("🐺 WOLFPACK // OPERATIONAL")
+        print("ERROR: Target URL required.")
+        print("")
+        print("Usage:")
+        print("  ./bin/report <url> [--no-open] [--json]")
+        print("  make report URL=<url>")
+        print("")
+        print("Examples:")
+        print("  ./bin/report http://localhost:8081/")
+        print("  ./bin/report https://ed-tech.co/")
+        sys.exit(1)
+
+    # Locate repository root and reports folder
+    script_dir = Path(__file__).resolve().parent
+    repo_root = script_dir.parent
+    reports_dir = Path(args.output_dir) if args.output_dir else (repo_root / "reports")
+    reports_dir.mkdir(parents=True, exist_ok=True)
+
+    # Execute audit
+    audit_data = analyze_target(target_url, timeout=args.timeout)
+    if audit_data.get("error"):
+        print(f"🐺 WOLFPACK // ERROR: {audit_data['message']}")
+        sys.exit(1)
+
+    if args.json:
+        print(json.dumps(audit_data, indent=2))
+        sys.exit(0)
+
+    # Generate HTML report
+    html_content = generate_html_report(audit_data)
+    timestamp_slug = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    sanitized_host = re.sub(r"[^a-zA-Z0-9_-]", "_", audit_data["host"])
+    report_filename = f"report-{timestamp_slug}-{sanitized_host}.html"
+    report_path = reports_dir / report_filename
+    report_path.write_text(html_content, encoding="utf-8")
+
+    # Console Telemetry
+    overall = audit_data["overall_score"]
+    v1 = audit_data["vectors"][0]["score"]
+    v2 = audit_data["vectors"][1]["score"]
+    v3 = audit_data["vectors"][2]["score"]
+
+    print("🐺 WOLFPACK // OPERATIONAL")
+    print("DIRECTIVE: GENERATE STANDARDS COMPLIANCE REPORT")
+    print(f"TARGET: {audit_data['url']}")
+    print(f"STATUS: COMPLETE // SAVED TO {report_path.relative_to(repo_root)}")
+    print("")
+    print("=" * 72)
+    print("  GOVERNMENT STANDARD // COMPLIANCE REPORT TELEMETRY")
+    print("=" * 72)
+    print(f"  Target URL:     {audit_data['url']}")
+    print(f"  HTTP Status:    {audit_data['status_code']} OK")
+    print(f"  Response Time:  {audit_data['latency_ms']} ms")
+    print(f"  Document Size:  {audit_data['body_length_kb']} KB")
+    print("-" * 72)
+    print(f"  OVERALL SCORE:  {overall}%")
+    print(f"  Vector 1:       {v1}%  (Accessibility & Semantics - WCAG 2.2 AA)")
+    print(f"  Vector 2:       {v2}%  (Defensive Security & Transport - CSP / TLS)")
+    print(f"  Vector 3:       {v3}%  (Resilience & Progressive Enhancement)")
+    print("=" * 72)
+    print(f"  Report Artifact: file://{report_path.resolve()}")
+    print("=" * 72)
+
+    # Auto-open in default browser
+    if not args.no_open:
+        try:
+            webbrowser.open(f"file://{report_path.resolve()}")
+        except Exception:
+            pass
+        if sys.platform == "darwin":
+            subprocess.run(["open", str(report_path.resolve())], check=False)
+        elif sys.platform.startswith("linux"):
+            subprocess.run(["xdg-open", str(report_path.resolve())], check=False)
+
+
+if __name__ == "__main__":
+    main()
