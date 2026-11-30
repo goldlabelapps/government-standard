@@ -90,6 +90,13 @@ Record the command, environment or URL, result, and disposition of failures or u
 - `make verify` is the repository-wide secret, link and conformance check; it is necessary but not sufficient for frontend acceptance.
 - Frontend verification also requires the commands and checks in [template/README.md](template/README.md) and [docs/verification/frontend.md](docs/verification/frontend.md).
 
+### Automated compliance reporting directive ("report {url}")
+
+- When instructed with `report <url>` or `report {url}` (for example, `report http://localhost:8081/` or `report https://ed-tech.co/`), the agent must immediately execute `./bin/report <url>`.
+- The reporting engine evaluates the target URL across three vectors (Accessibility & Semantics, Defensive Security & Transport, Resilience & Progressive Enhancement) against the standard's criteria.
+- The resulting HTML report is written to `reports/` (which is git-ignored by default) and opened automatically in the default browser.
+- The agent must output structured terminal telemetry reporting the target URL, HTTP response metrics, overall score, and vector breakdown before concluding.
+
 ## Enforcement reminder
 
 Instruction files influence agent context; an agent may ignore or fail to load them. Enforce restrictions with operating-system permissions, isolated execution, network policy, scoped identities, repository protections and human approval workflows. If the required boundary is not enforced by the available environment, stop rather than treating this file as a substitute.

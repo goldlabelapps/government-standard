@@ -1,32 +1,27 @@
-<p align="center">
-  <img src="assets/govmint/logo.svg" alt="GOV.MINT Government Standard Logo" width="320">
-</p>
-
 # Government Standard
-
-**Don't ask an organisation to trust your AI. Show them how you've constrained it.**
 
 Government Standard is an independent, practical standard and bare-metal developer harness for governing AI-assisted software engineering in government and security-conscious environments. It focuses on controls that can be enforced, observed, and evidenced, not claims that a model is inherently safe.
 
 The standard is a draft for public review. It is not government-endorsed, an accreditation scheme, or a substitute for law, contracts, an organisation's security policies, or formal assurance.
 
----
 
-## Developer Harness
+## For Developers
+
+> Don't ask an organisation to trust your AI. Show them how you've constrained it
 
 This repository provides an executable verification harness and accessible baseline template:
 
 - **Universal verification CLI:** `./bin/gov-verify` scans for unprotected credentials and tokens (C-07), validates markdown link integrity (C-16), and evaluates repository conformance.
+- **Standards compliance reporting engine:** `./bin/report <url>` evaluates any local or production web application against the standard across three core vectors (Accessibility & Semantics, Defensive Security & Transport, Resilience & Progressive Enhancement), saving an interactive HTML report to `reports/` and opening it in the default browser.
 - **Git pre-commit gate:** `make setup` activates local hooks to prevent credentials or broken references from reaching commit history.
 - **Accessible starter template:** [`template/`](template/) provides a WCAG 2.2 Level AA and semantic HTML5 starter layout.
 - **Quickstart commands:**
   ```bash
-  make setup   # Activate git pre-commit security gates
-  make verify  # Execute full verification battery (secrets, links, conformance)
-  make audit   # Emit machine-readable JSON conformance telemetry
+  make setup                           # Activate git pre-commit security gates
+  make verify                          # Execute full verification battery (secrets, links, conformance)
+  make audit                           # Emit machine-readable JSON conformance telemetry
+  make report URL=http://localhost:8081/ # Generate interactive standards compliance report
   ```
-
----
 
 ## Start Here
 
@@ -46,7 +41,6 @@ This repository provides an executable verification harness and accessible basel
 - [AI agent instruction support](docs/agent-tool-support.md): verified instruction-file entry points and their limitations.
 - [Contributing](CONTRIBUTING.md): how to comment on or propose changes.
 
----
 
 ## What It Covers
 
@@ -54,7 +48,6 @@ The draft addresses approval and oversight, model and provider governance, infor
 
 It applies to AI used to perform or assist software engineering tasks, including chat-based assistants and agents able to access files, run commands, or use external tools. It governs AI use in the engineering process, not the lifecycle risks of AI systems deployed as product functionality.
 
----
 
 ## How to Use It
 
@@ -62,7 +55,6 @@ Organisations should identify the applicable version, assess each requirement ag
 
 The standard uses **MUST** for a required control and **SHOULD** for a recommended control. The controls are proposals from this project, not requirements imposed by the frameworks cited in the standard.
 
----
 
 ## AI Agents Working in This Repository
 
@@ -70,7 +62,6 @@ The standard uses **MUST** for a required control and **SHOULD** for a recommend
 
 No set of files is readable or enforceable by every AI product. These instructions are not a security boundary: use sandboxing, least-privilege permissions, network controls, and human approvals to enforce restrictions.
 
----
 
 ## Principles
 
@@ -81,10 +72,7 @@ No set of files is readable or enforceable by every AI product. These instructio
 - **Data minimisation:** disclose only information authorised for the specific AI service and use.
 - **Continuous review:** revisit controls as tools, models, threats, and organisational requirements change.
 
----
 
 ## Licence
-
-<img src="assets/govmint/ogl-symbol-41px-retina-black.png" alt="Open Government Licence" width="41" height="17">
 
 Released under the [MIT Licence](LICENSE). Public sector baseline documentation and templates follow the [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
