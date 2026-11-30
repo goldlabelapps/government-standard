@@ -12,13 +12,15 @@ The standard is a draft for public review. It is not government-endorsed, an acc
 This repository provides an executable verification harness and accessible baseline template:
 
 - **Universal verification CLI:** `./bin/gov-verify` scans for unprotected credentials and tokens (C-07), validates markdown link integrity (C-16), and evaluates repository conformance.
+- **Standards compliance reporting engine:** `./bin/report <url>` evaluates any local or production web application against the standard across three core vectors (Accessibility & Semantics, Defensive Security & Transport, Resilience & Progressive Enhancement), saving an interactive HTML report to `reports/` and opening it in the default browser.
 - **Git pre-commit gate:** `make setup` activates local hooks to prevent credentials or broken references from reaching commit history.
 - **Accessible starter template:** [`template/`](template/) provides a WCAG 2.2 Level AA and semantic HTML5 starter layout.
 - **Quickstart commands:**
   ```bash
-  make setup   # Activate git pre-commit security gates
-  make verify  # Execute full verification battery (secrets, links, conformance)
-  make audit   # Emit machine-readable JSON conformance telemetry
+  make setup                           # Activate git pre-commit security gates
+  make verify                          # Execute full verification battery (secrets, links, conformance)
+  make audit                           # Emit machine-readable JSON conformance telemetry
+  make report URL=http://localhost:8081/ # Generate interactive standards compliance report
   ```
 
 ## Start Here
