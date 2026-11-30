@@ -1,13 +1,17 @@
 # Government Standard
 
+> A free to use benchmark used to demonstrate baseline compliance to a high enough standard of coding to satify government
+
+
 Government Standard is an independent, practical standard and bare-metal developer harness for governing AI-assisted software engineering in government and security-conscious environments. It focuses on controls that can be enforced, observed, and evidenced, not claims that a model is inherently safe.
 
 The standard is a draft for public review. It is not government-endorsed, an accreditation scheme, or a substitute for law, contracts, an organisation's security policies, or formal assurance.
 
 
-## For Developers
+## Developers
 
-> Don't ask an organisation to trust your AI. Show them how you've constrained it
+"Don't ask an organisation to trust your AI. Show them how you've constrained it"
+_Wei Zang, Senior Agentic Engineer_
 
 This repository provides an executable verification harness and accessible baseline template:
 
