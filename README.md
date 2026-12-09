@@ -29,6 +29,46 @@ This repository provides an executable verification harness and accessible basel
   make report URL=http://localhost:8081/ # Generate interactive standards compliance report
   ```
 
+### Badges and Icons
+
+You can display the Government Standard badge or icon in your own repository README, documentation, or website to show alignment with the standard. All badges and icons should link to `https://github.com/goldlabelapps/government-standard` (opening in a new tab where HTML is supported). Displaying a badge is a self-attested reference to the draft standard, not a formal certification or endorsement.
+
+#### Compliance Badge
+
+[![government standard: compliant](assets/government-standard-badge.svg)](https://github.com/goldlabelapps/government-standard)
+
+**Markdown:**
+
+```markdown
+[![government standard: compliant](https://raw.githubusercontent.com/goldlabelapps/government-standard/main/assets/government-standard-badge.svg)](https://github.com/goldlabelapps/government-standard)
+```
+
+**HTML:**
+
+```html
+<a href="https://github.com/goldlabelapps/government-standard" target="_blank" rel="noopener noreferrer">
+  <img src="https://raw.githubusercontent.com/goldlabelapps/government-standard/main/assets/government-standard-badge.svg" alt="government standard: compliant" />
+</a>
+```
+
+#### Square Icon
+
+[![government standard icon](assets/governmanet-standard-icon.svg)](https://github.com/goldlabelapps/government-standard)
+
+**Markdown:**
+
+```markdown
+[![government standard icon](https://raw.githubusercontent.com/goldlabelapps/government-standard/main/assets/governmanet-standard-icon.svg)](https://github.com/goldlabelapps/government-standard)
+```
+
+**HTML:**
+
+```html
+<a href="https://github.com/goldlabelapps/government-standard" target="_blank" rel="noopener noreferrer">
+  <img src="https://raw.githubusercontent.com/goldlabelapps/government-standard/main/assets/governmanet-standard-icon.svg" alt="government standard icon" width="48" height="48" />
+</a>
+```
+
 ## Start Here
 
 - [Standard v1.0.0](standard/v1.0.0.md): requirements, implementation guidance, and evidence expectations (previous: [v0.3.0](standard/v0.3.0.md), [v0.2.0](standard/v0.2.0.md), [v0.1.0](standard/v0.1.0.md)).
