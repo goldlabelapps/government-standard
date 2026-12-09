@@ -5,9 +5,40 @@
 > A free to use benchmark used to demonstrate baseline compliance to a high enough standard of coding to satify government
 
 
-Government Standard is an independent, practical standard and bare-metal developer harness for governing AI-assisted software engineering in government and security-conscious environments. It focuses on controls that can be enforced, observed, and evidenced, not claims that a model is inherently safe.
+Government Standard is an independent, practical set of engineering and AI-governance guidelines. **If your software conforms to it, it meets a genuinely high standard** across security, accessibility, resilience, and controlled AI-assisted development.
 
-The standard is a draft for public review. It is not government-endorsed, an accreditation scheme, or a substitute for law, contracts, an organisation's security policies, or formal assurance.
+The standard is an independent public release for review. It is not government-endorsed, an accreditation scheme, or a substitute for law, contracts, an organisation's security policies, or formal assurance.
+
+
+## Check Your Codebase with AI (Start Here)
+
+Checking conformance by hand would mean reading and understanding everything in this repository and tracing how every control applies to every single line of code in your codebase. For any real project, that is practically impossible.
+
+Instead, **point an AI agent at this repository and your codebase** using the built-in [**`government-standard-audit`**](.agents/skills/government-standard-audit/SKILL.md) skill, and let it analyse your code and generate a concrete, evidence-backed conformance report.
+
+### Option 1: Use the Agent Skill
+
+Copy [`.agents/skills/government-standard-audit/`](.agents/skills/government-standard-audit/SKILL.md) into your project's `.agents/skills/` directory (or run your agent with both repositories in scope) and ask:
+
+```text
+Use the government-standard-audit skill to analyse this codebase against
+Government Standard v1.0.0 and generate a prioritised conformance report.
+```
+
+### Option 2: Prompt Any AI Coding Assistant
+
+If your tool does not auto-discover `.agents/skills/`, point your LLM at your local clone (or URL) of `government-standard` and paste:
+
+```text
+Read standard/v1.0.0.md, docs/conformance-checklist.md, and the relevant profiles
+in docs/verification/ (frontend, backend, devops, fullstack) from government-standard.
+Inspect my codebase and produce an evidence-based conformance report listing:
+1. Conforming controls with file/line evidence
+2. Non-conforming gaps with severity and exact fixes
+3. Controls requiring human/organisational evidence outside the code
+```
+
+For live or local web applications, you can also run the deterministic compliance reporter (`./bin/report <url>`) and verification harness (`./bin/gov-verify`) below.
 
 
 ## Developers
@@ -53,7 +84,9 @@ You can display the Government Standard badge or icon in your own repository REA
 
 #### Square Icon
 
-[![government standard icon](assets/governmanet-standard-icon.svg)](https://github.com/goldlabelapps/government-standard)
+<a href="https://github.com/goldlabelapps/government-standard" target="_blank" rel="noopener noreferrer">
+  <img src="assets/governmanet-standard-icon.svg" alt="government standard icon" width="48" height="48" />
+</a>
 
 **Markdown:**
 
