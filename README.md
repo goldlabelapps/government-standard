@@ -22,7 +22,7 @@ Copy [`.agents/skills/government-standard-audit/`](.agents/skills/government-sta
 
 ```text
 Use the government-standard-audit skill to analyse this codebase against
-Government Standard v1.0.0 and generate a prioritised conformance report.
+Government Standard v1.1.0 and generate a prioritised conformance report.
 ```
 
 ### Option 2: Prompt Any AI Coding Assistant
@@ -30,7 +30,7 @@ Government Standard v1.0.0 and generate a prioritised conformance report.
 If your tool does not auto-discover `.agents/skills/`, point your LLM at your local clone (or URL) of `government-standard` and paste:
 
 ```text
-Read standard/v1.0.0.md, docs/conformance-checklist.md, and the relevant profiles
+Read standard/v1.1.0.md, docs/conformance-checklist.md, and the relevant profiles
 in docs/verification/ (frontend, backend, devops, fullstack) from government-standard.
 Inspect my codebase and produce an evidence-based conformance report listing:
 1. Conforming controls with file/line evidence
@@ -104,7 +104,7 @@ You can display the Government Standard badge or icon in your own repository REA
 
 ## Start Here
 
-- [Standard v1.0.0](standard/v1.0.0.md): requirements, implementation guidance, and evidence expectations (previous: [v0.3.0](standard/v0.3.0.md), [v0.2.0](standard/v0.2.0.md), [v0.1.0](standard/v0.1.0.md)).
+- [Standard v1.1.0](standard/v1.1.0.md): requirements, implementation guidance, and evidence expectations (previous: [v1.0.0](standard/v1.0.0.md), [v0.3.0](standard/v0.3.0.md), [v0.2.0](standard/v0.2.0.md), [v0.1.0](standard/v0.1.0.md)).
 - [Documentation architecture](docs/architecture.md): how the standard is organised and intended to evolve.
 - [Threat model and risk matrix](docs/threat-model.md): core attack vectors, failure modes, and control mapping.
 - [Conformance checklist](docs/conformance-checklist.md): structured evaluation worksheet for the 21 controls.
