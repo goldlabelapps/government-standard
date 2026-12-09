@@ -4,11 +4,11 @@
 
 # Threat model and risk matrix
 
-**Version:** 0.3.0-draft  
-**Standard reference:** [Government Standard v0.3.0](../standard/v0.3.0.md)  
+**Version:** 1.0.0  
+**Standard reference:** [Government Standard v1.0.0](../standard/v1.0.0.md)  
 **Status:** Threat analysis and control mapping  
 
-This document defines the core threat model governing AI-assisted software engineering in public sector and security-conscious environments. It explains the specific attack vectors, risk scenarios, and failure modes that the controls in the [Government Standard](../standard/v0.3.0.md) are designed to counter.
+This document defines the core threat model governing AI-assisted software engineering in public sector and security-conscious environments. It explains the specific attack vectors, risk scenarios, and failure modes that the controls in the [Government Standard](../standard/v1.0.0.md) are designed to counter.
 
 ---
 
