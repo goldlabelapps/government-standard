@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="government standard icon">
+  <title>government-standard-icon</title>
+  <rect width="512" height="512" rx="112" fill="#1D70B8"/>
+  <path d="M256,78 L399,122 L399,242 C399,330 337,403 256,434 C175,403 113,330 113,242 L113,122 Z M183,250 L207,226 L238,257 L316,179 L339,203 L238,304 Z" fill="#FFFFFF" fill-rule="evenodd"/>
+</svg>
