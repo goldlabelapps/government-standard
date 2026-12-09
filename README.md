@@ -16,18 +16,25 @@ Checking conformance by hand would mean reading and understanding everything in 
 
 Instead, **point an AI agent at this repository and your codebase** using the built-in [**`government-standard-audit`**](.agents/skills/government-standard-audit/SKILL.md) skill, and let it analyse your code and generate a concrete, evidence-backed conformance report.
 
-### Option 1: Use the Agent Skill
+### Option 1: Drop-In `government-standard/` Folder (Recommended)
 
-Copy [`.agents/skills/government-standard-audit/`](.agents/skills/government-standard-audit/SKILL.md) into your project's `.agents/skills/` directory (or run your agent with both repositories in scope) and ask:
+Clone (or download and extract the ZIP, deleting `.git` if you only want a one-off check) into a folder named `government-standard` in the root of your repository:
 
-```text
-Use the government-standard-audit skill to analyse this codebase against
-Government Standard v1.1.0 and generate a prioritised conformance report.
+```bash
+git clone https://github.com/modern-techstack/government-standard.git government-standard
 ```
 
-### Option 2: Prompt Any AI Coding Assistant
+Open your repository in Antigravity (or another AI coding agent) and ask it to run the audit:
 
-If your tool does not auto-discover `.agents/skills/`, point your LLM at your local clone (or URL) of `government-standard` and paste:
+```text
+Run a Government Standard audit on this repository and save the report to AUDIT.md.
+```
+
+The agent will inspect your codebase against `government-standard/` and save a concise, evidence-backed `AUDIT.md` in your repository root showing where the codebase complies, where it does not, and the single first thing to focus on as the next step.
+
+### Option 2: Copy the Skill or Prompt Manually
+
+If your tool does not auto-discover skills inside `government-standard/.agents/skills/`, copy [`.agents/skills/government-standard-audit/`](.agents/skills/government-standard-audit/SKILL.md) into your project's `.agents/skills/` directory, or point your LLM at `government-standard` and paste:
 
 ```text
 Read standard/v1.1.0.md, docs/conformance-checklist.md, and the relevant profiles

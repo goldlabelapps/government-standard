@@ -18,6 +18,7 @@ Every finding in your report must be backed by observed evidence (exact file pat
 
 Determine where the Government Standard documents live:
 
+- **Drop-in `government-standard/` folder in the target repo root:** Read from `government-standard/standard/v1.1.0.md`, `government-standard/docs/conformance-checklist.md`, and `government-standard/docs/verification/*.md`. Audit the parent repository's codebase and exclude `government-standard/` itself from the target findings unless explicitly asked.
 - **In this repository:** Read directly from `standard/v1.1.0.md`, `docs/conformance-checklist.md`, and `docs/verification/*.md`.
 - **In an external project:** Ask the user for the local path to `government-standard` (or clone/reference it if permitted), or use the copy bundled with your skill/workspace.
 
@@ -71,11 +72,12 @@ Classify every evaluated control or requirement as one of:
 
 ## 5. Generate the Conformance Report
 
-Save the structured conformance report as `AUDIT.md` in the root of the repository being audited (unless the user specifies a different path), and present a concise summary with a link to `AUDIT.md` in your reply. Include these sections:
+Save the structured conformance report as `AUDIT.md` in the root of the repository being audited (unless the user specifies a different path), and present a concise summary with a link to `AUDIT.md` in your reply. Keep `AUDIT.md` **concise, honest, believable, and accurate**: cite only observed files, config values, and command output, and never pad or inflate compliance. Include these sections:
 
-1. **Executive Summary**
+1. **Executive Summary & First Next Step**
    - Target codebase, detected stack, standard version (`v1.1.0`), and audit date.
    - Overall readiness summary (counts of Conforming, Non-Conforming, Needs Organisational Evidence, and N/A).
+   - **First thing to focus on (Next Step):** One concrete, highest-leverage action the team should take first, with exact file/command guidance.
    - Top 3–5 highest-impact blockers.
 2. **Codebase Findings by Domain**
    - Grouped by Frontend, Backend/API, DevOps/Supply Chain, and AI Governance.
