@@ -53,7 +53,9 @@ You can display the Government Standard badge or icon in your own repository REA
 
 #### Square Icon
 
-[![government standard icon](assets/governmanet-standard-icon.svg)](https://github.com/goldlabelapps/government-standard)
+<a href="https://github.com/goldlabelapps/government-standard" target="_blank" rel="noopener noreferrer">
+  <img src="assets/governmanet-standard-icon.svg" alt="government standard icon" width="48" height="48" />
+</a>
 
 **Markdown:**
 
