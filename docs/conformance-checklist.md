@@ -4,8 +4,8 @@
 
 # Conformance and audit checklist
 
-**Version:** 1.0.0  
-**Standard reference:** [Government Standard v1.0.0](../standard/v1.0.0.md)  
+**Version:** 1.1.0  
+**Standard reference:** [Government Standard v1.1.0](../standard/v1.1.0.md)  
 **Status:** Audit worksheet template  
 
 This checklist provides an evaluation framework for organisations assessing AI-assisted software engineering practices against the Government Standard.

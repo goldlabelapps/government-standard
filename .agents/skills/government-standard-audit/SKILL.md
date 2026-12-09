@@ -1,7 +1,7 @@
 ---
 name: government-standard-audit
 description: >-
-  Analyse a software codebase against the Government Standard (v1.0.0) and its
+  Analyse a software codebase against the Government Standard (v1.1.0) and its
   domain verification profiles (Frontend, Backend, DevOps, Full-Stack) to
   produce an actionable, evidence-based conformance and gap-analysis report. Use
   when a user asks to audit, check, or evaluate a repository or application
@@ -10,7 +10,7 @@ description: >-
 
 # Government Standard Conformance Audit
 
-Use this skill to evaluate any codebase against the Government Standard (`v1.0.0`) without requiring the user to manually cross-reference every control and verification profile against every line of code.
+Use this skill to evaluate any codebase against the Government Standard (`v1.1.0`) without requiring the user to manually cross-reference every control and verification profile against every line of code.
 
 Every finding in your report must be backed by observed evidence (exact file paths, symbols, config values, or command output). Never assume conformance or invent file paths.
 
@@ -18,7 +18,7 @@ Every finding in your report must be backed by observed evidence (exact file pat
 
 Determine where the Government Standard documents live:
 
-- **In this repository:** Read directly from `standard/v1.0.0.md`, `docs/conformance-checklist.md`, and `docs/verification/*.md`.
+- **In this repository:** Read directly from `standard/v1.1.0.md`, `docs/conformance-checklist.md`, and `docs/verification/*.md`.
 - **In an external project:** Ask the user for the local path to `government-standard` (or clone/reference it if permitted), or use the copy bundled with your skill/workspace.
 
 ## 2. Discover the Target Codebase
@@ -31,7 +31,7 @@ Inspect the target repository (read-only first) to determine:
    - **DevOps & Platform:** `Dockerfile`, CI/CD workflows (`.github/workflows/`), Terraform/IaC, lockfiles, dependency pinning.
    - **AI-assisted engineering config:** `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.agents/`, `.vscode/`, MCP configs.
 2. **Applicable profiles to load:**
-   - Always load [standard/v1.0.0.md](../../../standard/v1.0.0.md) (the 21 controls across `GOV`, `DATA`, `TOOL`, `ACCESS`, `EXEC`, `HUMAN`, `CODE`, `SUPPLY`, `LOG`, `INCIDENT`, `REVIEW`) and [docs/conformance-checklist.md](../../../docs/conformance-checklist.md).
+   - Always load [standard/v1.1.0.md](../../../standard/v1.1.0.md) (the 21 controls across `GOV`, `DATA`, `TOOL`, `ACCESS`, `EXEC`, `HUMAN`, `CODE`, `SUPPLY`, `LOG`, `INCIDENT`, `REVIEW`) and [docs/conformance-checklist.md](../../../docs/conformance-checklist.md).
    - Load matching domain verification profiles:
      - Frontend code present → [docs/verification/frontend.md](../../../docs/verification/frontend.md)
      - Backend/API code present → [docs/verification/backend.md](../../../docs/verification/backend.md)
@@ -71,16 +71,16 @@ Classify every evaluated control or requirement as one of:
 
 ## 5. Generate the Conformance Report
 
-Present a clear, structured report to the user (or write it to a requested markdown file) with these sections:
+Save the structured conformance report as `AUDIT.md` in the root of the repository being audited (unless the user specifies a different path), and present a concise summary with a link to `AUDIT.md` in your reply. Include these sections:
 
 1. **Executive Summary**
-   - Target codebase, detected stack, standard version (`v1.0.0`), and audit date.
+   - Target codebase, detected stack, standard version (`v1.1.0`), and audit date.
    - Overall readiness summary (counts of Conforming, Non-Conforming, Needs Organisational Evidence, and N/A).
    - Top 3–5 highest-impact blockers.
 2. **Codebase Findings by Domain**
    - Grouped by Frontend, Backend/API, DevOps/Supply Chain, and AI Governance.
    - Each finding includes: **Severity** (Critical / High / Medium / Low), **Control / Profile Reference**, **Location** (`file:line`), **Observed Issue**, and **Recommended Fix**.
-3. **Government Standard v1.0.0 Control Matrix**
+3. **Government Standard v1.1.0 Control Matrix**
    - Compact table mapping `GS-AI-*` controls to Status and Observed Evidence / Gap.
 4. **Prioritised Remediation Plan**
    - **Immediate fixes** (secrets, injection, auth, CSP/XSS).
